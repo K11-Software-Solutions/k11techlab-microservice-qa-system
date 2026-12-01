@@ -152,8 +152,57 @@ def diff_endpoints(
     )
 
 
+def _diff_security(key: str, base_ep, head_ep) -> list[ContractChange]:
+    """Authentication newly required, or the accepted schemes no longer overlap."""
+    base_sec = getattr(base_ep, "security", None)
+    head_sec = getattr(head_ep, "security", None)
+    if base_sec is None or head_sec is None or not head_sec:
+        return []   # unknown, or auth removed/unchanged-as-none: not breaking
+    if not base_sec:
+        description = f"Authentication now required for {key} ({', '.join(head_sec)})"
+    elif not set(base_sec) & set(head_sec):
+        description = (
+            f"Authentication scheme changed for {key}: "
+            f"{', '.join(base_sec)} → {', '.join(head_sec)}"
+        )
+    else:
+        return []
+    return [ContractChange(
+        change_type=BreakingChangeType.AUTH_SCHEME_CHANGED,
+        is_breaking=True,
+        endpoint=key,
+        field="security",
+        before=", ".join(base_sec),
+        after=", ".join(head_sec),
+        severity=_SEVERITY_MAP[BreakingChangeType.AUTH_SCHEME_CHANGED],
+        description=description,
+    )]
+
+
+def _diff_field_numbers(key: str, base_props: dict, head_props: dict, where: str) -> list[ContractChange]:
+    """protobuf: a field kept its name but changed its wire number — breaks every client."""
+    changes = []
+    for name in set(base_props) & set(head_props):
+        b = base_props[name].get("x-field-number") if isinstance(base_props[name], dict) else None
+        h = head_props[name].get("x-field-number") if isinstance(head_props[name], dict) else None
+        if b is not None and h is not None and b != h:
+            changes.append(ContractChange(
+                change_type=BreakingChangeType.INCOMPATIBLE_CHANGE,
+                is_breaking=True,
+                endpoint=key,
+                field=name,
+                before=str(b),
+                after=str(h),
+                severity="high",
+                description=f"{where} field '{name}' changed field number {b} → {h} in {key}",
+            ))
+    return changes
+
+
 def _diff_single_endpoint(key: str, base_ep, head_ep) -> list[ContractChange]:
     changes: list[ContractChange] = []
+
+    changes.extend(_diff_security(key, base_ep, head_ep))
 
     # Request body changes
     base_schema = _resolve_body_schema(base_ep.request_body)
@@ -226,6 +275,7 @@ def _diff_response_schema(
     head_props  = _properties(head_schema)
     base_req    = _required_fields(base_schema)
     head_req    = _required_fields(head_schema)
+    changes.extend(_diff_field_numbers(endpoint_key, base_props, head_props, "Response"))
 
     # Field removed from response → breaking (consumers reading it get null/KeyError)
     for field_name in set(base_props) - set(head_props):
@@ -326,6 +376,7 @@ def _diff_schema(
     head_props  = _properties(head_schema)
     base_req    = _required_fields(base_schema)
     head_req    = _required_fields(head_schema)
+    changes.extend(_diff_field_numbers(endpoint_key, base_props, head_props, "Request"))
 
     # Removed fields
     for field_name in set(base_props) - set(head_props):

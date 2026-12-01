@@ -24,6 +24,7 @@ Impact score [0.0, 1.0]:
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 
 from contracts.models import BreakingChangeType, ContractDiff
@@ -47,9 +48,9 @@ _CRITICALITY_WEIGHTS = {
     "low":      0.25,
 }
 
-# Thresholds
-IMPACT_HITL_THRESHOLD:          float = 0.60
-BREAKING_CONSUMER_HITL_COUNT:   int   = 2
+# Thresholds for the cross-repo human-review gate (overridable via environment)
+IMPACT_HITL_THRESHOLD:          float = float(os.getenv("IMPACT_HITL_THRESHOLD", "0.60"))
+BREAKING_CONSUMER_HITL_COUNT:   int   = int(os.getenv("BREAKING_CONSUMER_HITL_COUNT", "2"))
 
 
 @dataclass
@@ -112,14 +113,12 @@ def score_impact(
     # Identify critical consumers (high/critical edges touching changed endpoints)
     critical_consumers: list[str] = []
     for consumer in affected:
-        edges = graph._g.edges(consumer, data=True)
-        for _, target, data in edges:
-            if target == provider:
-                ep = data.get("endpoint_pattern", "")
-                touches = any(ep in changed or changed in ep for changed in changed_endpoints)
-                if touches and data.get("criticality") in ("critical", "high"):
-                    critical_consumers.append(consumer)
-                    break
+        for use in graph.uses(consumer, provider):
+            ep = use["endpoint_pattern"]
+            touches = any(ep in changed or changed in ep for changed in changed_endpoints)
+            if touches and use["criticality"] in ("critical", "high"):
+                critical_consumers.append(consumer)
+                break
 
     # HITL decision
     hitl_required = False

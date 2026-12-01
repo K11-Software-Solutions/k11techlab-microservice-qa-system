@@ -160,7 +160,28 @@ async def list_services() -> dict:
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 
-app = mcp.get_asgi_app()
+# MCP (streamable HTTP) is served at /mcp, plus /health for container health checks.
+# The registry lifespan must wrap the MCP app's own lifespan, or tools run with
+# _registry = None.
+_mcp_app = mcp.http_app(path="/mcp")
+
+
+@asynccontextmanager
+async def _app_lifespan(app: FastAPI):
+    async with lifespan(app):
+        async with _mcp_app.lifespan(app):
+            yield
+
+
+app = FastAPI(title="Contract Registry MCP", lifespan=_app_lifespan)
+
+
+@app.get("/health")
+async def health() -> dict:
+    return {"status": "ok", "service": "contract-registry-mcp"}
+
+
+app.mount("/", _mcp_app)
 
 
 # ── Serialisation helpers ─────────────────────────────────────────────────────
@@ -178,6 +199,7 @@ def _contract_to_dict(c: ServiceContract) -> dict:
                 "path": ep.path, "method": ep.method,
                 "summary": ep.summary, "params": ep.params,
                 "request_body": ep.request_body, "responses": ep.responses,
+                "security": ep.security,
             }
             for ep in c.endpoints
         ],
@@ -201,6 +223,7 @@ def _dict_to_contract(d: dict) -> ServiceContract:
                 params=ep.get("params", []),
                 request_body=ep.get("request_body"),
                 responses=ep.get("responses", {}),
+                security=ep.get("security"),
             )
             for ep in d.get("endpoints", [])
         ],

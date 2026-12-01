@@ -70,13 +70,47 @@ class DependencyGraph:
         })
 
     def add_consumption(self, edge: ConsumptionEdge) -> None:
-        """Record that `consumer` depends on `provider`."""
+        """
+        Record that `consumer` depends on `provider` through `edge.endpoint_pattern`.
+
+        A consumer may call several endpoints of the same provider. Each call is kept
+        as a separate "use" on the one consumer → provider edge, so recording a second
+        endpoint adds to the first instead of replacing it. Recording the same
+        endpoint pattern again replaces that use (to update its methods/criticality).
+
+        The edge also keeps summary attributes for code that reads a single value:
+          endpoint_pattern — the most critical use's pattern
+          methods          — the union of all uses' methods
+          criticality      — the highest criticality of any use
+        """
+        use = {
+            "endpoint_pattern": edge.endpoint_pattern,
+            "methods":          [m.upper() for m in (edge.methods or [])],
+            "criticality":      edge.criticality,
+        }
+        uses = []
+        if self._g.has_edge(edge.consumer, edge.provider):
+            uses = [
+                u for u in edge_uses(self._g.edges[edge.consumer, edge.provider])
+                if u["endpoint_pattern"] != edge.endpoint_pattern
+            ]
+        uses.append(use)
+
+        top = max(uses, key=lambda u: _CRIT_RANK.get(u["criticality"], 1))
+        methods = sorted({m for u in uses for m in u["methods"]})
         self._g.add_edge(
             edge.consumer, edge.provider,
-            endpoint_pattern=edge.endpoint_pattern,
-            methods=edge.methods,
-            criticality=edge.criticality,
+            endpoint_pattern=top["endpoint_pattern"],
+            methods=methods,
+            criticality=top["criticality"],
+            uses=uses,
         )
+
+    def uses(self, consumer: str, provider: str) -> list[dict]:
+        """All recorded uses of `provider` by `consumer` ([] if no edge)."""
+        if not self._g.has_edge(consumer, provider):
+            return []
+        return edge_uses(self._g.edges[consumer, provider])
 
     def downstream_consumers(self, provider: str) -> list[str]:
         """
@@ -93,6 +127,8 @@ class DependencyGraph:
 
     def direct_consumers(self, provider: str) -> list[str]:
         """Return only direct (one-hop) consumers of `provider`."""
+        if provider not in self._g:
+            return []   # unregistered provider: no known consumers
         rev = self._g.reverse(copy=False)
         return list(rev.successors(provider))
 
@@ -126,14 +162,16 @@ class DependencyGraph:
         criticality_weights = {"critical": 1.0, "high": 0.75, "medium": 0.5, "low": 0.25}
         total_weight = 0.0
         for consumer in consumers:
-            edges = self._g.edges(consumer, data=True)
-            for _, target, data in edges:
-                if target == provider:
-                    ep = data.get("endpoint_pattern", "")
-                    if any(ep in changed or changed in ep
-                           for changed in changed_endpoints):
-                        total_weight += criticality_weights.get(
-                            data.get("criticality", "medium"), 0.5)
+            # Each consumer counts once, at the weight of its most critical use
+            # that touches a changed endpoint.
+            touching = [
+                criticality_weights.get(u.get("criticality", "medium"), 0.5)
+                for u in self.uses(consumer, provider)
+                if any(u["endpoint_pattern"] in changed or changed in u["endpoint_pattern"]
+                       for changed in changed_endpoints)
+            ]
+            if touching:
+                total_weight += max(touching)
 
         # Normalise: max realistic impact = 10 critical consumers
         return min(1.0, total_weight / 10.0)
@@ -146,3 +184,29 @@ class DependencyGraph:
         g = cls()
         g._g = nx.node_link_graph(data)
         return g
+
+
+_CRIT_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0}
+
+
+def edge_uses(edge_data: dict) -> list[dict]:
+    """
+    The endpoint uses recorded on an edge.
+
+    Edges saved before multi-endpoint support have no "uses" list, only the single
+    endpoint_pattern / methods / criticality attributes; treat those as one use.
+    """
+    if edge_data.get("uses"):
+        return [
+            {
+                "endpoint_pattern": u.get("endpoint_pattern", ""),
+                "methods":          [m.upper() for m in (u.get("methods") or [])],
+                "criticality":      u.get("criticality", "medium"),
+            }
+            for u in edge_data["uses"]
+        ]
+    return [{
+        "endpoint_pattern": edge_data.get("endpoint_pattern", ""),
+        "methods":          [m.upper() for m in (edge_data.get("methods") or [])],
+        "criticality":      edge_data.get("criticality", "medium"),
+    }]

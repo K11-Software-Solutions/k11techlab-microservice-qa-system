@@ -25,7 +25,11 @@ import logging
 from typing import Optional
 
 from agents.base import BaseMicroserviceAgent
-from analyzer.contract_extractor import detect_contract_files, extract_contract
+from analyzer.contract_extractor import (
+    detect_contract_files,
+    detect_contract_format,
+    extract_contract,
+)
 from contracts.diff import breaking_changes_as_list, diff_contracts, serialise_diff
 from contracts.models import ServiceContract
 
@@ -57,9 +61,25 @@ class ContractExtractorAgent(BaseMicroserviceAgent):
             changed_files = await _github_pr_files(
                 repo_name, state["pr_number"], self._log
             )
-        contract_file_map = detect_contract_files(changed_files)
+        head_sha    = state.get("head_sha", "HEAD")
+        base_sha    = state.get("base_sha", "")
 
-        if not contract_file_map:
+        # Files recognised by name, plus other changed .json/.yaml files whose content
+        # is an OpenAPI/Swagger or AsyncAPI document (e.g. spec/api.json).
+        contract_paths = [p for paths in detect_contract_files(changed_files).values() for p in paths]
+        others = [
+            p for p in changed_files
+            if p not in contract_paths and p.lower().endswith((".json", ".yaml", ".yml"))
+        ][:MAX_CONTENT_SNIFF_FILES]
+        for path in others:
+            try:
+                raw = await self._fetch_file(repo_name, path, ref=head_sha)
+                if raw and detect_contract_format(raw):
+                    contract_paths.append(path)
+            except Exception as exc:
+                self._log.debug("Content check failed for %s: %s", path, exc)
+
+        if not contract_paths:
             self._log.info(
                 "No contract files changed in PR #%d (%s) — skipping",
                 pr_number, repo_name,
@@ -72,28 +92,29 @@ class ContractExtractorAgent(BaseMicroserviceAgent):
                 "breaking_changes": [],
             }
 
-        # ── Step 2: Fetch file content for each contract file via GitHub MCP ─
-        head_sha    = state.get("head_sha", "HEAD")
-        base_sha    = state.get("base_sha", "")
-        head_contract: Optional[ServiceContract] = None
-        base_contract: Optional[ServiceContract] = None
+        # ── Step 2: Fetch every changed contract file at head and base ──────
+        # All files are analysed (not just the first per format) and their endpoints
+        # combined into one contract per side.
+        head_parts: list[ServiceContract] = []
+        base_parts: list[ServiceContract] = []
+        for file_path in contract_paths:
+            try:
+                head_raw = await self._fetch_file(repo_name, file_path, ref=head_sha)
+                if head_raw:
+                    c = extract_contract(file_path, head_raw, service, repo_name, head_sha)
+                    if c:
+                        head_parts.append(c)
+                if base_sha:
+                    base_raw = await self._fetch_file(repo_name, file_path, ref=base_sha)
+                    if base_raw:
+                        c = extract_contract(file_path, base_raw, service, repo_name, base_sha)
+                        if c:
+                            base_parts.append(c)
+            except Exception as exc:
+                self._log.warning("Failed to fetch %s: %s", file_path, exc)
 
-        for fmt, paths in contract_file_map.items():
-            for file_path in paths[:1]:  # take the first match per format
-                try:
-                    head_raw = await self._fetch_file(repo_name, file_path, ref=head_sha)
-                    if head_raw:
-                        head_contract = extract_contract(
-                            file_path, head_raw, service, repo_name, head_sha
-                        )
-                    if base_sha:
-                        base_raw = await self._fetch_file(repo_name, file_path, ref=base_sha)
-                        if base_raw:
-                            base_contract = extract_contract(
-                                file_path, base_raw, service, repo_name, base_sha
-                            )
-                except Exception as exc:
-                    self._log.warning("Failed to fetch %s: %s", file_path, exc)
+        head_contract: Optional[ServiceContract] = _combine(head_parts, contract_paths)
+        base_contract: Optional[ServiceContract] = _combine(base_parts, contract_paths)
 
         # ── Step 3: Fetch previous contract from registry if base not in diff ─
         if base_contract is None:
@@ -135,14 +156,11 @@ class ContractExtractorAgent(BaseMicroserviceAgent):
         )
 
         # ── Step 5: Store new contract in registry ─────────────────────────
+        # MCP first (if a client is registered), then the SQLite registry directly,
+        # mirroring the read path in Step 3. Without this, versions were never stored
+        # when no MCP client was configured, and drift detection always saw LOW.
         if head_contract:
-            try:
-                await self.call_mcp(
-                    "contract_registry", "store_contract",
-                    {"contract": _contract_to_dict(head_contract)},
-                )
-            except Exception as exc:
-                self._log.warning("Failed to store contract in registry: %s", exc)
+            await _store_contract(self, head_contract)
 
         return {
             "current_contract":  _contract_to_dict(head_contract) if head_contract else None,
@@ -170,6 +188,46 @@ class ContractExtractorAgent(BaseMicroserviceAgent):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+MAX_CONTENT_SNIFF_FILES = 20   # other changed .json/.yaml files to open and check per PR
+
+
+def _combine(parts: list[ServiceContract], paths: list[str]) -> Optional[ServiceContract]:
+    """One contract from several files: endpoints concatenated, first file's metadata."""
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+    from dataclasses import replace
+    return replace(
+        parts[0],
+        endpoints=[ep for p in parts for ep in p.endpoints],
+        raw={"files": paths, "parts": [p.raw for p in parts]},
+    )
+
+
+async def _store_contract(agent: "ContractExtractorAgent", contract: ServiceContract) -> bool:
+    """Store a contract version via the registry MCP, falling back to SQLite. Returns success."""
+    if agent._mcp.get("contract_registry"):
+        try:
+            await agent.call_mcp(
+                "contract_registry", "store_contract",
+                {"contract": _contract_to_dict(contract)},
+            )
+            return True
+        except Exception as exc:
+            agent._log.debug("MCP store failed, falling back to SQLite: %s", exc)
+    try:
+        import os
+        from contracts.registry import ContractRegistry
+        db = os.getenv("CONTRACT_REGISTRY_DB", "contract_registry.db")
+        async with ContractRegistry(db) as reg:
+            await reg.store_contract(contract)
+        return True
+    except Exception as exc:
+        agent._log.warning("Failed to store contract in registry: %s", exc)
+        return False
+
 
 async def _github_pr_files(repo: str, pr_number: int, log) -> list[str]:
     """Return list of filenames changed in a GitHub PR via REST API."""
@@ -235,6 +293,7 @@ def _contract_to_dict(c: ServiceContract) -> dict:
                 "path": ep.path, "method": ep.method,
                 "summary": ep.summary, "params": ep.params,
                 "request_body": ep.request_body, "responses": ep.responses,
+                "security": ep.security,
             }
             for ep in c.endpoints
         ],
@@ -259,6 +318,7 @@ def _dict_to_contract(d: dict) -> ServiceContract:
                 params=ep.get("params", []),
                 request_body=ep.get("request_body"),
                 responses=ep.get("responses", {}),
+                security=ep.get("security"),
             )
             for ep in d.get("endpoints", [])
         ],

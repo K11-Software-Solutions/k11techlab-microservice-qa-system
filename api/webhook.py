@@ -21,7 +21,8 @@ Endpoints:
   POST /webhook/github        — Receives GitHub PR events
   POST /hitl/approve/{run_id} — Approves a paused cross-repo HITL pipeline
   POST /hitl/reject/{run_id}  — Rejects a paused cross-repo HITL pipeline
-  GET  /runs/{run_id}         — Returns run status and final report
+  GET  /runs/{run_id}         — Returns run status (running | paused | completed | failed)
+                                and final report
   POST /services/register     — Registers a service in the contract registry
   POST /graph/consumption     — Records a service consumption edge
 
@@ -47,6 +48,7 @@ except ImportError:
 import httpx
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
 from pydantic import BaseModel
 
 from calibration.store import CALIBRATION_DB, CalibrationStore
@@ -62,6 +64,10 @@ GITHUB_WEBHOOK_SECRET      = os.getenv("GITHUB_WEBHOOK_SECRET", "")
 GRAPH_STORE_DB             = os.getenv("GRAPH_STORE_DB", "dependency_graph.db")
 PAPER1_PIPELINE_URL        = os.getenv("PAPER1_PIPELINE_URL", "")
 CALIBRATION_ENABLED        = os.getenv("CALIBRATION_ENABLED", "true").lower() != "false"
+# Optional allow-list of "owner/repo" names. Empty = analyse every repo that sends the webhook.
+MONITORED_REPOS            = {
+    r.strip().lower() for r in os.getenv("MONITORED_REPOS", "").split(",") if r.strip()
+}
 
 # ── In-memory run store (replace with Redis/DB in production) ─────────────────
 _runs: dict[str, dict] = {}
@@ -133,6 +139,9 @@ async def github_webhook(
     run_id  = str(uuid.uuid4())
     repo    = payload["repository"]["full_name"]
 
+    if MONITORED_REPOS and repo.lower() not in MONITORED_REPOS:
+        return {"status": "ignored", "repo": repo, "reason": "not in MONITORED_REPOS"}
+
     state = initial_state(
         run_id=run_id,
         pr_number=pr["number"],
@@ -155,16 +164,24 @@ async def github_webhook(
     return {"run_id": run_id, "status": "dispatched", "pr": pr["number"], "repo": repo}
 
 
-async def _run_pipeline(run_id: str, state: dict) -> None:
-    """Background task: run the full pipeline and store results."""
+async def _run_pipeline(run_id: str, graph_input) -> None:
+    """
+    Background task: run (or resume) the pipeline and store results.
+
+    graph_input is the initial state for a new run, or a langgraph Command(resume=...)
+    to continue a run paused at the human-review gate.
+    """
     try:
         config = {"configurable": {"thread_id": run_id}}
-        final_state = await _pipeline.ainvoke(state, config=config)
-        _runs[run_id]["status"] = "completed"
+        final_state = await _pipeline.ainvoke(graph_input, config=config)
+        snapshot = await _pipeline.aget_state(config)
+        paused = bool(snapshot.next)   # interrupted at human_review_gate
+        _runs[run_id]["status"] = "paused" if paused else "completed"
         _runs[run_id]["state"]  = final_state
-        logger.info("Run %s completed — verdict=%s",
-                    run_id, (final_state.get("summary") or {}).get("overall_verdict", "N/A"))
-        if CALIBRATION_ENABLED:
+        logger.info("Run %s %s — verdict=%s",
+                    run_id, "paused for human review" if paused else "completed",
+                    (final_state.get("summary") or {}).get("overall_verdict", "N/A"))
+        if CALIBRATION_ENABLED and not paused:
             import asyncio
             asyncio.create_task(_record_calibration(run_id, final_state))
     except Exception as exc:
@@ -214,34 +231,41 @@ async def _dispatch_paper1(payload: dict) -> None:
 # ── HITL endpoints ────────────────────────────────────────────────────────────
 
 @app.post("/hitl/approve/{run_id}")
-async def hitl_approve(run_id: str, body: HITLDecision):
+async def hitl_approve(run_id: str, body: HITLDecision, background_tasks: BackgroundTasks):
     """Resume a paused pipeline with an APPROVE decision."""
-    return await _resume_hitl(run_id, "approve", body.reviewer, body.comment)
+    return _resume_hitl(run_id, "approve", body.reviewer, body.comment, background_tasks)
 
 
 @app.post("/hitl/reject/{run_id}")
-async def hitl_reject(run_id: str, body: HITLDecision):
+async def hitl_reject(run_id: str, body: HITLDecision, background_tasks: BackgroundTasks):
     """Resume a paused pipeline with a REJECT decision."""
-    return await _resume_hitl(run_id, "reject", body.reviewer, body.comment)
+    return _resume_hitl(run_id, "reject", body.reviewer, body.comment, background_tasks)
 
 
-async def _resume_hitl(run_id: str, decision: str, reviewer: str, comment: str) -> dict:
+def _resume_hitl(
+    run_id: str, decision: str, reviewer: str, comment: str,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    """
+    Continue a run paused at human_review_gate.
+
+    The decision is passed back through LangGraph's interrupt() with Command(resume=...),
+    so the run continues from the gate (Phase 4 on approve, pipeline_rejected on reject)
+    instead of starting again from Phase 1.
+    """
     if run_id not in _runs:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
-    config = {"configurable": {"thread_id": run_id}}
-    await _pipeline.aupdate_state(
-        config,
-        {
-            "hitl_decision": decision,
-            "hitl_reviewer": reviewer,
-            "hitl_comment":  comment,
-        },
-        as_node="human_review_gate",
+    if _runs[run_id]["status"] != "paused":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {run_id} is {_runs[run_id]['status']}, not paused for human review",
+        )
+    _runs[run_id]["status"] = "running"
+    background_tasks.add_task(
+        _run_pipeline,
+        run_id,
+        Command(resume={"decision": decision, "reviewer": reviewer, "comment": comment}),
     )
-    # Resume execution
-    state = _runs[run_id]["state"]
-    import asyncio
-    asyncio.create_task(_run_pipeline(run_id, state))
     return {"run_id": run_id, "decision": decision, "status": "resumed"}
 
 

@@ -55,6 +55,10 @@ class Endpoint:
     params:  list[dict] = field(default_factory=list)
     request_body: dict | None = None
     responses: dict = field(default_factory=dict)
+    # Security schemes required to call the endpoint (OpenAPI/Swagger), sorted.
+    # [] = no authentication required; None = unknown (e.g. a contract stored
+    # before this field existed), in which case auth changes are not compared.
+    security: list[str] | None = None
 
 
 @dataclass

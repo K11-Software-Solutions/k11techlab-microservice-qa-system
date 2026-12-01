@@ -185,4 +185,25 @@ async def export_graph() -> dict:
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 
-app = mcp.get_asgi_app()
+# MCP (streamable HTTP) is served at /mcp, plus /health for container health checks.
+# The store lifespan must wrap the MCP app's own lifespan, or tools run with
+# _store = None.
+_mcp_app = mcp.http_app(path="/mcp")
+
+
+@asynccontextmanager
+async def _app_lifespan(app: FastAPI):
+    async with lifespan(app):
+        async with _mcp_app.lifespan(app):
+            yield
+
+
+app = FastAPI(title="Graph Store MCP", lifespan=_app_lifespan)
+
+
+@app.get("/health")
+async def health() -> dict:
+    return {"status": "ok", "service": "graph-store-mcp"}
+
+
+app.mount("/", _mcp_app)

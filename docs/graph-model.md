@@ -38,6 +38,14 @@ Each edge carries:
 | `methods` | `["GET", "POST"]` | HTTP methods consumed |
 | `criticality` | `low \| medium \| high \| critical` | Weight in impact score calculation |
 
+A consumer can call several endpoints of the same provider. Each registration is kept as a separate
+**use** on the one consumer → provider edge (`uses: [{endpoint_pattern, methods, criticality}, ...]`);
+registering the same `endpoint_pattern` again updates that use. Consumer matching checks every use, and the
+impact score counts each consumer once, at the weight of its most critical use that touches a changed
+endpoint. The edge's top-level `endpoint_pattern`, `methods` and `criticality` summarise its uses (most
+critical use's pattern, union of methods, highest criticality). Graphs saved before this change, with one
+endpoint per edge, are read as a single use.
+
 ## Impact Score Calculation
 
 Impact score ∈ [0.0, 1.0] blends two signals:
@@ -65,7 +73,7 @@ Either trigger causes the pipeline to pause for human review.
 ## Registering Consumption Edges
 
 ```bash
-curl -X POST http://localhost:9003/graph/consumption \
+curl -X POST http://localhost:9001/graph/consumption \
   -H "Content-Type: application/json" \
   -d '{
     "consumer":         "order-service",

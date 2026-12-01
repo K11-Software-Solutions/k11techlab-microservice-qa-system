@@ -35,8 +35,9 @@ _ADAPTIVE_THINKING_MODELS = {"claude-opus-4-8", "claude-opus-4-7", "claude-opus-
 
 
 def _default_llm():
-    provider = os.getenv("LLM_PROVIDER", "openai").lower()
-    model = os.getenv("LLM_MODEL", "claude-sonnet-4-6" if provider == "anthropic" else "gpt-4o")
+    # Defaults match the README: Anthropic, Claude Haiku 4.5 (the model the ablation recommends).
+    provider = os.getenv("LLM_PROVIDER", "anthropic").lower()
+    model = os.getenv("LLM_MODEL", "claude-haiku-4-5" if provider == "anthropic" else "gpt-4o")
     if provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
         # Opus 4.7+ removes temperature/top_p (adaptive thinking only) — omit it

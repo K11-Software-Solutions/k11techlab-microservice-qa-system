@@ -926,7 +926,7 @@ async def run_scenario(scenario: Scenario, client: httpx.AsyncClient) -> dict:
     summary = result.get("summary") or {}
     if result["status"] == "timeout":
         verdict = "TIMEOUT"
-    elif result["status"] == "completed" and not summary:
+    elif result["status"] in ("completed", "paused") and not summary:
         # Pipeline short-circuited at Phase 1 — no contract changes detected
         verdict = "COMPATIBLE"
     else:
