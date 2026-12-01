@@ -1,4 +1,15 @@
-version: "3.9"
+# Webhook pipeline (port 9001) plus the two optional MCP servers.
+#
+# All three services share one volume, so the pipeline and the MCP servers see the same
+# dependency graph and contract registry. The pipeline reads the SQLite files directly;
+# the MCP servers expose the same stores to MCP clients at http://localhost:8010/mcp and
+# http://localhost:8011/mcp.
+#
+#   cp .env.example .env    # set ANTHROPIC_API_KEY, GITHUB_WEBHOOK_SECRET, ...
+#   docker compose up --build
+#
+# Register services and edges into the shared volume with:
+#   docker compose run --rm pipeline-api python scripts/register_real_services.py
 
 services:
   # ── Contract Registry MCP (port 8010) ─────────────────────────────────────
@@ -10,7 +21,7 @@ services:
     ports:
       - "8010:8010"
     volumes:
-      - registry_data:/data
+      - qa_data:/data
     environment:
       CONTRACT_REGISTRY_DB: /data/contract_registry.db
     healthcheck:
@@ -28,7 +39,7 @@ services:
     ports:
       - "8011:8011"
     volumes:
-      - graph_data:/data
+      - qa_data:/data
     environment:
       GRAPH_STORE_DB: /data/dependency_graph.db
     healthcheck:
@@ -37,40 +48,33 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── Main Pipeline API (port 9003) ──────────────────────────────────────────
+  # ── Webhook pipeline (port 9001) ───────────────────────────────────────────
   pipeline-api:
     build:
       context: .
       dockerfile: Dockerfile.mcp
-    command: uvicorn api.webhook:app --host 0.0.0.0 --port 9003 --reload
+    command: uvicorn api.webhook:app --host 0.0.0.0 --port 9001
     ports:
-      - "9003:9003"
+      - "9001:9001"
     volumes:
-      - pipeline_data:/data
+      - qa_data:/data
+    env_file:
+      - path: .env
+        required: false
     environment:
-      OPENAI_API_KEY:          ${OPENAI_API_KEY}
-      GITHUB_TOKEN:            ${GITHUB_TOKEN}
-      GITHUB_WEBHOOK_SECRET:   ${GITHUB_WEBHOOK_SECRET:-}
-      CONTRACT_REGISTRY_URL:   http://contract-registry-mcp:8010
-      GRAPH_STORE_URL:         http://graph-store-mcp:8011
-      GRAPH_STORE_DB:          /data/dependency_graph.db
-      CONTRACT_REGISTRY_DB:    /data/contract_registry.db
-      PAPER1_PIPELINE_URL:     ${PAPER1_PIPELINE_URL:-}
-      SLACK_BOT_TOKEN:         ${SLACK_BOT_TOKEN:-}
-      LANGSMITH_API_KEY:       ${LANGSMITH_API_KEY:-}
-      LANGSMITH_PROJECT:       k11techlab-microservice-qa
+      GRAPH_STORE_DB:       /data/dependency_graph.db
+      CONTRACT_REGISTRY_DB: /data/contract_registry.db
+      CALIBRATION_DB:       /data/calibration.db
     depends_on:
       contract-registry-mcp:
         condition: service_healthy
       graph-store-mcp:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9003/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:9001/health"]
       interval: 15s
       timeout: 5s
       retries: 5
 
 volumes:
-  registry_data:
-  graph_data:
-  pipeline_data:
+  qa_data:

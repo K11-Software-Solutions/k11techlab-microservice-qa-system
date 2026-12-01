@@ -157,12 +157,13 @@ def _resolve_consumer_context(
         all_methods: set[str] = set()
         max_criticality = "low"
 
-        for _, target, edge_data in graph._g.edges(consumer, data=True):
-            if target != provider:
-                continue
-            ep_pattern   = edge_data.get("endpoint_pattern", "")
-            edge_methods = {m.upper() for m in edge_data.get("methods", ["GET"])}
-            edge_crit    = edge_data.get("criticality", "medium")
+        # A consumer may record several uses (endpoints) of the same provider.
+        # Criticality comes from the uses that actually match a changed endpoint.
+        for use in graph.uses(consumer, provider):
+            ep_pattern   = use["endpoint_pattern"]
+            edge_methods = set(use["methods"]) or {"GET"}
+            edge_crit    = use["criticality"]
+            matched      = False
 
             for spec in specs:
                 changed_pattern = spec["pattern"]
@@ -173,10 +174,12 @@ def _resolve_consumer_context(
                 if changed_methods and not edge_methods.intersection(changed_methods):
                     continue
 
-                consuming.append(changed_pattern)
+                if changed_pattern not in consuming:
+                    consuming.append(changed_pattern)
                 all_methods.update(edge_methods)
+                matched = True
 
-            if _CRIT_RANK.get(edge_crit, 0) > _CRIT_RANK.get(max_criticality, 0):
+            if matched and _CRIT_RANK.get(edge_crit, 0) > _CRIT_RANK.get(max_criticality, 0):
                 max_criticality = edge_crit
 
         if not consuming:

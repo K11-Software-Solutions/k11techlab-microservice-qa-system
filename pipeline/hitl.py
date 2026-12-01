@@ -136,8 +136,16 @@ async def cross_repo_hitl_check(state: MicroservicePipelineState) -> dict:
         compliance = state.get("adjusted_compliance_results") or state.get("compliance_results", [])
         uncertain_count  = sum(1 for r in compliance if r.get("verdict") == "UNCERTAIN")
         compatible_count = sum(1 for r in compliance if r.get("verdict") == "COMPATIBLE")
+        # Same rule as the Phase 4 report: the gate firing (for example on uncertainty
+        # alone) doesn't by itself make the change BREAKING.
+        if breaking_consumers:
+            preliminary_verdict = "BREAKING"
+        elif uncertain_count:
+            preliminary_verdict = "UNCERTAIN"
+        else:
+            preliminary_verdict = "COMPATIBLE"
         preliminary_summary = {
-            "overall_verdict":    "BREAKING",
+            "overall_verdict":    preliminary_verdict,
             "hitl_required":      True,
             "hitl_reason":        hitl_reason,
             "impact_score":       impact_score,

@@ -120,6 +120,7 @@ class ContractRegistry:
                 "path": ep.path, "method": ep.method,
                 "summary": ep.summary, "params": ep.params,
                 "request_body": ep.request_body, "responses": ep.responses,
+                "security": ep.security,
             }
             for ep in contract.endpoints
         ])
@@ -222,6 +223,7 @@ def _row_to_contract(row: dict) -> ServiceContract:
             params=ep.get("params", []),
             request_body=ep.get("request_body"),
             responses=ep.get("responses", {}),
+            security=ep.get("security"),
         )
         for ep in endpoints_data
     ]

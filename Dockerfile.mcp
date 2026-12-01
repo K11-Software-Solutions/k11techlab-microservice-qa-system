@@ -1,0 +1,35 @@
+# One image for the webhook pipeline and both MCP servers (see docker-compose.yml).
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONIOENCODING=utf-8
+
+# curl is used by the compose health checks
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt ./
+COPY mcps/contract_registry_mcp/requirements.txt ./mcps/contract_registry_mcp/requirements.txt
+COPY mcps/graph_store_mcp/requirements.txt ./mcps/graph_store_mcp/requirements.txt
+RUN pip install --no-cache-dir \
+        -r requirements.txt \
+        -r mcps/contract_registry_mcp/requirements.txt \
+        -r mcps/graph_store_mcp/requirements.txt \
+        python-dotenv
+
+COPY agents ./agents
+COPY analyzer ./analyzer
+COPY api ./api
+COPY calibration ./calibration
+COPY contracts ./contracts
+COPY graph ./graph
+COPY mcps ./mcps
+COPY pipeline ./pipeline
+COPY scripts ./scripts
+
+# Each compose service supplies its own uvicorn command.
+CMD ["uvicorn", "api.webhook:app", "--host", "0.0.0.0", "--port", "9001"]

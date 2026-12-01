@@ -262,7 +262,8 @@ pip install -r requirements.txt
 
 # 3. Configure
 cp .env.example .env
-# Required: ANTHROPIC_API_KEY, GITHUB_TOKEN, GITHUB_WEBHOOK_SECRET
+# Set: ANTHROPIC_API_KEY, GITHUB_WEBHOOK_SECRET, and GITHUB_TOKEN
+#      (with a token, BREAKING verdicts file issues in the provider and consumer repos)
 # Optional: LLM_MODEL (default: claude-haiku-4-5), LLM_PROVIDER (default: anthropic)
 
 # 4. Start the webhook server
@@ -271,15 +272,40 @@ uvicorn api.webhook:app --port 9001
 # 5. Register your services and consumer edges
 python scripts/register_real_services.py
 
-# 6. Send a test webhook
+# 6. Send a test webhook (use the same secret as GITHUB_WEBHOOK_SECRET)
 python -c "
-import hmac, hashlib, json, requests
-payload = json.dumps({'action':'opened','pull_request':{'number':1,'head':{'sha':'abc123'},'base':{'sha':'def456'}},'repository':{'full_name':'your-org/your-service'}}).encode()
+import hmac, hashlib, json, httpx
+payload = json.dumps({'action': 'opened',
+    'pull_request': {'number': 1, 'head': {'sha': 'abc123'}, 'base': {'sha': 'def456', 'ref': 'main'}},
+    'repository': {'full_name': 'your-org/your-service'}}).encode()
 sig = 'sha256=' + hmac.new(b'your-secret', payload, hashlib.sha256).hexdigest()
-r = requests.post('http://localhost:9001/webhook/github', data=payload, headers={'X-Hub-Signature-256': sig, 'Content-Type': 'application/json'})
+r = httpx.post('http://localhost:9001/webhook/github', content=payload,
+               headers={'X-GitHub-Event': 'pull_request', 'X-Hub-Signature-256': sig,
+                        'Content-Type': 'application/json'})
 print(r.json())
 "
+# → {"run_id": "...", "status": "dispatched", ...}; then GET /runs/<run_id>
 ```
+
+**Security.** If `GITHUB_WEBHOOK_SECRET` is empty, webhook signatures are not checked. The other
+endpoints (`/hitl/*`, `/graph/consumption`, `/services/register`, `/calibration/*`) have no
+authentication: keep the server on a private network or behind an authenticating proxy.
+`MONITORED_REPOS` (comma-separated `owner/repo`) limits which repositories are analysed.
+
+**Human review.** A run that needs review has `"status": "paused"` in `GET /runs/<run_id>`.
+Resume it with `POST /hitl/approve/<run_id>` or `POST /hitl/reject/<run_id>` and a body of
+`{"decision": "approve", "reviewer": "<name>", "comment": "..."}`.
+
+### Running with Docker
+
+```bash
+cp .env.example .env
+docker compose up --build        # pipeline on :9001, MCP servers on :8010/mcp and :8011/mcp
+docker compose run --rm pipeline-api python scripts/register_real_services.py
+```
+
+All three containers share one volume, so the pipeline and the optional MCP servers see the same
+dependency graph and contract registry.
 
 ### Running Evaluations
 

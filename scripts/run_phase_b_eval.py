@@ -154,7 +154,7 @@ async def send_webhook(
             r = await client.get(f"{base_url}/runs/{run_id}", timeout=15)
             r.raise_for_status()
             run = r.json()
-            if run.get("status") in ("completed", "failed"):
+            if run.get("status") in ("completed", "paused", "failed"):
                 return run
         except Exception:
             pass   # keep polling on transient errors
@@ -214,7 +214,7 @@ def extract_verdict(resp: dict) -> str:
     if verdict in ("BREAKING", "COMPATIBLE", "UNCERTAIN"):
         return verdict
     # Pipeline completed but no summary → no changes detected / no consumers → COMPATIBLE
-    if resp.get("status") == "completed":
+    if resp.get("status") in ("completed", "paused"):
         return "COMPATIBLE"
     return "UNKNOWN"
 

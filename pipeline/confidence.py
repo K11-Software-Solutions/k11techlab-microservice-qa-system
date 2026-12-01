@@ -35,11 +35,6 @@ if TYPE_CHECKING:
     from calibration.correlation import AgentCorrelationMatrix
 
 UNCERTAINTY_THRESHOLD = float(os.getenv("UNCERTAINTY_THRESHOLD", "0.35"))
-# Weights: (agent_uncertainty, optional_metric_1, optional_metric_2)
-_DEFAULT_WEIGHTS = tuple(
-    float(w)
-    for w in os.getenv("CONFIDENCE_WEIGHTS", "0.5,0.25,0.25").split(",")
-)
 
 
 @dataclass

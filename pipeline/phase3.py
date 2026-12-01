@@ -41,8 +41,10 @@ logger = logging.getLogger(__name__)
 #   depth 1 (direct):  multiplier = 1.00  (unchanged)
 #   depth 2:           multiplier = DEPTH_DECAY^1
 #   depth 3:           multiplier = DEPTH_DECAY^2
-# Default 1.0 = no decay (backwards-compatible with Evals 1–5).
-DEPTH_DECAY: float = float(os.getenv("DEPTH_DECAY", "1.0"))
+# Default 0.70, the value used in the transitive evaluation and described in the paper.
+# Direct consumers (depth 1) are never decayed, so Evals 1–5 (all depth 1) are unaffected.
+# Set DEPTH_DECAY=1.0 to turn decay off.
+DEPTH_DECAY: float = float(os.getenv("DEPTH_DECAY", "0.70"))
 
 
 # ── Fan-out dispatcher ────────────────────────────────────────────────────────
