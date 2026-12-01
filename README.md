@@ -7,6 +7,8 @@
 
 **System-Level Impact Analysis for Microservice CI/CD via Cross-Repository Dependency Graphs**
 
+📖 **Manual:** [Microservice QA System: Catching Cross-Service Breaks Before Merge](https://k11-software-solutions.github.io/k11techlab-microservice-qa-book/): install, how each phase decides, configuration, reading the output, the evaluation re-run, and known limitations.
+
 This repository implements Paper 3 in the K11tech Agentic AI QA research series — extending
 single-repository quality assurance to distributed microservice systems by capturing inter-service
 API contracts and performing downstream impact analysis from a single pull request trigger.
